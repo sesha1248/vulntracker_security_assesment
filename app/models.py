@@ -35,3 +35,20 @@ class ScanResult(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     owner = relationship("User", back_populates="scans")
+
+
+class SharedLink(Base):
+    __tablename__ = "shared_links"
+
+    id = Column(Integer, primary_key=True, index=True)
+    scan_id = Column(
+        Integer,
+        ForeignKey("scan_results.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    password_hash = Column(String(200), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+

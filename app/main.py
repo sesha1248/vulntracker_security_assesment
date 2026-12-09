@@ -1,6 +1,8 @@
 import logging
 import traceback
-from datetime import datetime
+import hashlib
+import secrets
+from datetime import datetime, timedelta
 from typing import List, Optional
 
 import httpx
@@ -101,10 +103,29 @@ class ScanOut(BaseModel):
     affected_component: str
     remediation_notes: Optional[str]
     owner_id: int
+    created_at: datetime    
+
+    class Config:
+        from_attributes = True  
+
+
+class ShareLinkRequest(BaseModel):
+    password: Optional[str] = None
+
+
+class SharedScanOut(BaseModel):
+    id: int
+    title: str
+    description: Optional[str]
+    severity: str
+    status: str
+    cve_id: Optional[str]
+    affected_component: str
     created_at: datetime
 
     class Config:
         from_attributes = True
+              
 
 
 # ---------------------------------------------------------------------------
@@ -270,6 +291,98 @@ def delete_scan(
         raise HTTPException(status_code=404, detail="Scan not found")
     db.delete(scan)
     db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Shared Report Link
+# ---------------------------------------------------------------------------
+
+@app.post("/scans/{scan_id}/share")
+def create_share_link(
+    scan_id: int,
+    payload: ShareLinkRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    # Verify that the authenticated user owns the scan
+    scan = db.query(models.ScanResult).filter(
+        models.ScanResult.id == scan_id,
+        models.ScanResult.owner_id == current_user.id,
+    ).first()
+
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan not found")
+
+    # Generate a cryptographically secure random token
+    token = secrets.token_urlsafe(32)
+
+    # Store only the SHA-256 hash of the token
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    # Optionally hash the share password
+    password_hash = (
+        get_password_hash(payload.password)
+        if payload.password
+        else None
+    )
+
+    # Set expiry to exactly 24 hours from creation
+    shared_link = models.SharedLink(
+        scan_id=scan.id,
+        token_hash=token_hash,
+        password_hash=password_hash,
+        expires_at=datetime.utcnow() + timedelta(hours=24),
+    )
+
+    db.add(shared_link)
+    db.commit()
+
+    # Prototype URL: localhost:8000
+    return {
+        "share_url": f"http://localhost:8000/share/{token}"
+    }
+
+
+@app.get("/share/{token}", response_model=SharedScanOut)
+def access_shared_scan(
+    token: str,
+    password: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    # Hash the supplied token before looking it up
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    shared_link = db.query(models.SharedLink).filter(
+        models.SharedLink.token_hash == token_hash
+    ).first()
+
+    # Do not reveal whether a token exists or has expired
+    if not shared_link or shared_link.expires_at <= datetime.utcnow():
+        raise HTTPException(
+            status_code=404,
+            detail="Share link is invalid or expired",
+        )
+
+    # Verify password if the link is protected
+    if shared_link.password_hash:
+        if not password or not verify_password(
+            password,
+            shared_link.password_hash,
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or missing share password",
+            )
+
+    # Retrieve the associated scan
+    scan = db.query(models.ScanResult).filter(
+        models.ScanResult.id == shared_link.scan_id
+    ).first()
+
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan not found")
+
+    return scan
 
 
 # ---------------------------------------------------------------------------

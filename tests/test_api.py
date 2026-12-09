@@ -1,5 +1,14 @@
 import os
 import sys
+import hashlib
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+
+import models
+from datetime import datetime, timedelta
+from urllib.parse import urlparse
 
 import pytest
 from fastapi.testclient import TestClient
@@ -148,3 +157,136 @@ def test_delete_scan():
 
     resp = client.delete(f"/scans/{scan_id}", headers=auth_headers(token))
     assert resp.status_code == 204
+
+
+def test_create_and_access_shared_link():
+    token = register_and_login()
+
+    scan = client.post("/scans", json={
+        "title": "Critical SQL Injection",
+        "description": "Database injection vulnerability",
+        "severity": "critical",
+        "affected_component": "Login API",
+    }, headers=auth_headers(token))
+
+    scan_id = scan.json()["id"]
+
+    share = client.post(
+        f"/scans/{scan_id}/share",
+        json={},
+        headers=auth_headers(token),
+    )
+
+    assert share.status_code == 200
+    share_url = share.json()["share_url"]
+    share_token = share_url.split("/")[-1]
+
+    public_response = client.get(f"/share/{share_token}")
+
+    assert public_response.status_code == 200
+    assert public_response.json()["title"] == "Critical SQL Injection"
+    assert "owner_id" not in public_response.json()
+    assert "remediation_notes" not in public_response.json()
+
+
+def test_password_protected_shared_link():
+    token = register_and_login()
+
+    scan = client.post("/scans", json={
+        "title": "Protected Scan",
+        "severity": "high",
+        "affected_component": "API",
+    }, headers=auth_headers(token))
+
+    scan_id = scan.json()["id"]
+
+    share = client.post(
+        f"/scans/{scan_id}/share",
+        json={"password": "StrongSharePassword123"},
+        headers=auth_headers(token),
+    )
+
+    share_token = share.json()["share_url"].split("/")[-1]
+
+    assert client.get(f"/share/{share_token}").status_code == 401
+
+    assert client.get(
+        f"/share/{share_token}?password=wrong"
+    ).status_code == 401
+
+    correct = client.get(
+        f"/share/{share_token}",
+        params={"password": "StrongSharePassword123"},
+    )
+
+    assert correct.status_code == 200
+
+
+def test_share_link_requires_authentication():
+    response = client.post("/scans/1/share", json={})
+    assert response.status_code == 403
+
+
+def test_share_link_rejects_other_users_scan():
+    alice_token = register_and_login()
+
+    scan = client.post("/scans", json={
+        "title": "Alice private scan",
+        "severity": "high",
+        "affected_component": "API",
+    }, headers=auth_headers(alice_token))
+
+    scan_id = scan.json()["id"]
+
+    bob_token = register_and_login(
+        username="bob",
+        email="bob@example.com",
+    )
+
+    response = client.post(
+        f"/scans/{scan_id}/share",
+        json={},
+        headers=auth_headers(bob_token),
+    )
+
+    assert response.status_code == 404
+
+
+def test_expired_share_link():
+    token = register_and_login()
+
+    scan = client.post("/scans", json={
+        "title": "Expiring Scan",
+        "severity": "medium",
+        "affected_component": "API",
+    }, headers=auth_headers(token))
+
+    scan_id = scan.json()["id"]
+
+    share = client.post(
+        f"/scans/{scan_id}/share",
+        json={},
+        headers=auth_headers(token),
+    )
+
+    share_token = share.json()["share_url"].split("/")[-1]
+
+    db = TestingSessionLocal()
+    try:
+        token_hash = hashlib.sha256(
+            share_token.encode("utf-8")
+        ).hexdigest()
+
+        link = db.query(models.SharedLink).filter_by(
+            token_hash=token_hash
+        ).first()
+
+        link.expires_at = datetime.utcnow() - timedelta(minutes=1)
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(f"/share/{share_token}")
+
+    assert response.status_code == 404
+
