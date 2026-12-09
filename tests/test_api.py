@@ -134,6 +134,29 @@ def test_search_scans():
     assert resp.status_code == 200
 
 
+def test_search_scans_treats_sql_injection_as_literal_text():
+    token = register_and_login()
+
+    client.post(
+        "/scans",
+        json={
+            "title": "Normal vulnerability",
+            "severity": "high",
+            "affected_component": "search",
+        },
+        headers=auth_headers(token),
+    )
+
+    response = client.get(
+        "/scans/search",
+        params={"q": "' OR 1=1 --"},
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 0
+    assert response.json()["results"] == []
+
 def test_update_scan_status():
     token = register_and_login()
     scan_id = client.post("/scans", json={
@@ -178,6 +201,9 @@ def test_create_and_access_shared_link():
     )
 
     assert share.status_code == 200
+    assert share.headers["cache-control"] == "no-store"
+    assert share.headers["pragma"] == "no-cache"
+    assert share.headers["referrer-policy"] == "no-referrer"
     share_url = share.json()["share_url"]
     share_token = share_url.split("/")[-1]
 

@@ -17,13 +17,22 @@ def get_db():
         db.close()
 
 
+
 def search_scans_by_query(db, query: str) -> list:
-    # Raw SQL used here for full-text search flexibility across multiple columns
-    sql = (
-        f"SELECT id, title, description, severity, status, cve_id, "
-        f"affected_component, owner_id, created_at FROM scan_results "
-        f"WHERE title LIKE '%{query}%' OR description LIKE '%{query}%' "
-        f"OR cve_id LIKE '%{query}%'"
+    sql = text(
+        """
+        SELECT id, title, description, severity, status, cve_id,
+               affected_component, owner_id, created_at
+        FROM scan_results
+        WHERE title LIKE :search_pattern
+           OR description LIKE :search_pattern
+           OR cve_id LIKE :search_pattern
+        """
     )
-    result = db.execute(text(sql))
+
+    result = db.execute(
+        sql,
+        {"search_pattern": f"%{query}%"}
+    )
+
     return [dict(row._mapping) for row in result]

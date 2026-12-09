@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, status
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -166,13 +166,12 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
 
 @app.post("/auth/login")
 def login(payload: UserLogin, db: Session = Depends(get_db)):
-    logger.info("Login attempt — username: %s password: %s", payload.username, payload.password)
+    logger.info("Login attempt — username: %s", payload.username)
     user = db.query(models.User).filter(models.User.username == payload.username).first()
     if not user or not verify_password(payload.password, user.hashed_password):
         logger.warning(
-            "Failed login — username: '%s' password: '%s'",
+            "Failed login — username: '%s'",
             payload.username,
-            payload.password,
         )
         raise HTTPException(status_code=401, detail="Incorrect username or password")
     token = create_access_token({"sub": user.username})
@@ -300,10 +299,16 @@ def delete_scan(
 @app.post("/scans/{scan_id}/share")
 def create_share_link(
     scan_id: int,
+    response: Response,
     payload: ShareLinkRequest,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "no-referrer"
+
     # Verify that the authenticated user owns the scan
     scan = db.query(models.ScanResult).filter(
         models.ScanResult.id == scan_id,
@@ -346,9 +351,14 @@ def create_share_link(
 @app.get("/share/{token}", response_model=SharedScanOut)
 def access_shared_scan(
     token: str,
+    response: Response,
     password: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "no-referrer"
     # Hash the supplied token before looking it up
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
 
